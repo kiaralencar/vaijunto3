@@ -1,0 +1,83 @@
+# Uso local (mesma máquina): sobe as 3 empresas do consórcio (cada uma é também
+# um nó da blockchain), em malha completa, para testar antes de ir para
+# computadores distintos do laboratório.
+#   docker compose up --build vaijunto rotasul caminhonorte
+#   docker compose run --rm cliente-passageiro vaijunto:8080
+#   docker compose run --rm cliente-motorista rotasul:8080
+#   docker compose run --rm simulador -servidores=vaijunto:8080,rotasul:8080,caminhonorte:8080 -semear
+#   docker compose run --rm ferramentas auditor -genesis /rede/genesis.json -nos http://vaijunto:9090,http://rotasul:9090,http://caminhonorte:9090
+#   docker compose run --rm ferramentas adulterar -no http://rotasul:9090 -modo valor
+services:
+  vaijunto:
+    build:
+      context: .
+      dockerfile: docker/servidor.Dockerfile
+    command: ["-empresa=vaijunto", "-vizinhos=http://rotasul:9090,http://caminhonorte:9090", "-permitir-adulteracao"]
+    ports:
+      - "8080:8080"
+      - "9090:9090"
+    volumes:
+      - dados-vaijunto:/dados
+
+  rotasul:
+    build:
+      context: .
+      dockerfile: docker/servidor.Dockerfile
+    command: ["-empresa=rotasul", "-vizinhos=http://vaijunto:9090,http://caminhonorte:9090", "-permitir-adulteracao"]
+    ports:
+      - "8081:8080"
+      - "9091:9090"
+    volumes:
+      - dados-rotasul:/dados
+
+  caminhonorte:
+    build:
+      context: .
+      dockerfile: docker/servidor.Dockerfile
+    command: ["-empresa=caminhonorte", "-vizinhos=http://vaijunto:9090,http://rotasul:9090", "-permitir-adulteracao"]
+    ports:
+      - "8082:8080"
+      - "9092:9090"
+    volumes:
+      - dados-caminhonorte:/dados
+
+  cliente-motorista:
+    build:
+      context: .
+      dockerfile: docker/cliente-motorista.Dockerfile
+    profiles: ["clientes"]
+    stdin_open: true
+    tty: true
+    command: ["vaijunto:8080"]
+    volumes:
+      - chaves:/chaves
+
+  cliente-passageiro:
+    build:
+      context: .
+      dockerfile: docker/cliente-passageiro.Dockerfile
+    profiles: ["clientes"]
+    stdin_open: true
+    tty: true
+    command: ["vaijunto:8080"]
+    volumes:
+      - chaves:/chaves
+
+  simulador:
+    build:
+      context: .
+      dockerfile: docker/simulador.Dockerfile
+    profiles: ["simulador"]
+    command: ["-servidores=vaijunto:8080,rotasul:8080,caminhonorte:8080", "-semear"]
+
+  ferramentas:
+    build:
+      context: .
+      dockerfile: docker/ferramentas.Dockerfile
+    profiles: ["ferramentas"]
+
+volumes:
+  dados-vaijunto:
+  dados-rotasul:
+  dados-caminhonorte:
+  chaves:
