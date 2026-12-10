@@ -1,4 +1,4 @@
-# VaiJunto: consórcio de caronas com blockchain
+# VaiJunto: consórcio de caronas com Blockchain
 
 Sistema de caronas compartilhadas em que várias empresas (vaijunto, rotasul e
 caminhonorte) formam um consórcio. Um passageiro cadastrado em qualquer
@@ -8,8 +8,9 @@ a reserva de todos os trechos é confirmada de forma atômica.
 Nesta versão, o **dinheiro e a conduta dos usuários deixam de pertencer a
 qualquer empresa**: créditos, pagamentos, cancelamentos, avaliações,
 ausências e denúncias ficam registrados numa **blockchain** mantida em
-conjunto pelas empresas, de forma descentralizada, pública dentro do
-consórcio e à prova de adulteração.
+conjunto pelas empresas, de forma descentralizada e à prova de adulteração. A
+rede é permissionada: só as empresas do consórcio validam blocos, e todo o
+histórico pode ser consultado por qualquer participante.
 
 Projeto da disciplina TEC502 (MI Concorrência e Conectividade, UEFS),
 Problema 3.
@@ -62,6 +63,14 @@ O diagrama completo está em [`docs/diagrama3.pdf`](docs/diagrama3.pdf)
   banco compartilhado.
 - Toda a implementação usa a biblioteca padrão do Go (`net`, `net/http`,
   `crypto/ecdsa`, `crypto/sha256`), sem frameworks.
+- Cada empresa opera o seu próprio nó. A lista de empresas autorizadas e as
+  suas chaves públicas ficam no `genesis.json`, que é o mesmo em todos os nós.
+- A blockchain é uma implementação própria em Go, e não uma plataforma como
+  Ethereum ou Hyperledger Fabric. A escolha permite reaproveitar o servidor do
+  consórcio já existente, rodar cada empresa num único contêiner leve e
+  controlar e explicar cada regra de validação. Plataformas prontas exigiriam
+  vários contêineres por empresa e configuração extensa, sem acrescentar
+  garantias necessárias a um consórcio de empresas conhecidas.
 
 </details>
 
@@ -80,6 +89,46 @@ O diagrama completo está em [`docs/diagrama3.pdf`](docs/diagrama3.pdf)
 | **Regras de negócio na validação** | Saldo, quem pode liberar o pagamento, regra de cancelamento, quem pode avaliar, registros únicos | Fazem o papel de contrato inteligente: a regra é aplicada pela rede, e uma empresa que a aplique diferente tem o bloco rejeitado |
 | **Identidade pela pessoa** | O registro leva o hash do CPF, coassinado pela empresa que conferiu o documento | Trocar de empresa não apaga o histórico |
 | **Relógio lógico** | A ordem das transações é a posição na cadeia; a validade do pagamento é medida em blocos | Não depende de relógios sincronizados (o relógio físico só é usado para saber o dia, porque a regra de cancelamento é definida em dias) |
+
+### Consenso e disponibilidade
+
+A ordem das transações é a ordem em que aparecem na cadeia: cada bloco aponta
+para o anterior, e todos os nós guardam a mesma sequência. Se dois nós
+chegarem a cadeias diferentes (por exemplo, quando dois blocos são assinados
+ao mesmo tempo), vale a de maior peso (bloco assinado na vez = 2, fora da
+vez = 1), e o bloco seguinte desfaz o empate.
+
+Como uma empresa não assina dois blocos dentro da janela de ⌊N/2⌋ blocos, a
+cadeia precisa de ⌊N/2⌋ + 1 empresas ativas para avançar. Com 3 empresas, a
+rede continua funcionando com **uma empresa fora do ar**: as outras duas se
+alternam, assinando fora da vez quando a vez é da que caiu.
+
+Quando um nó volta a operar, ele revalida os blocos gravados no próprio
+disco, compara a sua cadeia com a dos vizinhos (a cada 3 segundos) e baixa os
+blocos que perdeu. As reservas que estavam em andamento na queda são
+decididas pela própria cadeia: confirmadas se o pagamento entrou num bloco,
+abortadas se não entrou.
+
+### Créditos e saldos
+
+O sistema usa o **modelo de contas**: cada endereço tem um saldo, como uma
+conta bancária. O saldo não fica gravado em lugar nenhum: é recalculado
+reaplicando, em ordem, as transações da cadeia, e todos os nós chegam ao
+mesmo valor. Cada usuário tem um saldo livre e um saldo comprometido
+(créditos bloqueados em reservas ainda não concluídas).
+
+- **Emissão:** o usuário paga à própria empresa, que emite os créditos com
+  uma transação `DEPOSITO` assinada por ela. Uma empresa só emite créditos
+  para os seus usuários, e toda emissão fica visível ao consórcio.
+- **Transferência:** os créditos saem do saldo livre do passageiro para o
+  saldo comprometido na reserva (`BLOQUEIO`) e, depois, vão para os
+  motoristas na conclusão da viagem (`LIBERACAO`) ou voltam ao passageiro num
+  cancelamento.
+- **Gasto duplo:** ao validar um bloco, cada nó aplica as transações em
+  ordem. Se duas transações tentam gastar o mesmo saldo, a segunda encontra
+  saldo insuficiente e o bloco que a contém é rejeitado por todos os nós. Uma
+  mesma transação enviada duas vezes também é recusada, porque o ID dela já
+  está na cadeia.
 
 ### Por que um histórico adulterado é rejeitado
 
@@ -102,6 +151,12 @@ motorista, valor e data antes de segurar o assento; só então o bloqueio é
 enviado à rede, e a reserva é confirmada quando ele entra num bloco. Se o
 coordenador cair, os participantes descobrem a decisão olhando a própria cópia
 da cadeia, sem depender dele.
+
+Cada trecho do bloqueio leva o endereço do motorista e o valor daquele
+trecho, conferidos pela empresa dona da carona. Na conclusão da viagem, uma
+única transação `LIBERACAO` credita a cada motorista o valor dos seus
+trechos, mesmo que sejam de empresas diferentes: todos recebem ou nenhum
+recebe.
 
 ### Limitações conhecidas
 
@@ -131,6 +186,12 @@ da cadeia, sem depender dele.
 | Avaliação | Só depois da viagem concluída, só entre passageiro e motorista da mesma viagem, uma vez por avaliado |
 | Ausência no embarque | Registrada por um motorista do itinerário, a partir do dia da viagem |
 | Denúncia | Entre participantes da mesma reserva, com motivo |
+
+O prazo do cancelamento é decidido pela rede, comparando o dia do bloco que
+registra o cancelamento (no fuso de Brasília) com a data da viagem. O horário
+de cada bloco é conferido por todos os nós, que rejeitam um bloco com horário
+anterior ao do bloco anterior ou mais de 10 minutos no futuro. Assim, nenhuma
+empresa consegue alterar a data para aplicar a regra que lhe convém.
 
 </details>
 
@@ -257,6 +318,13 @@ ZIP do repositório):
 
    O volume `chaves` guarda as chaves privadas dos usuários entre uma
    execução e outra.
+
+Para provocar falhas durante a execução:
+
+- **Interrupção de um nó:** `docker kill <empresa>` derruba a empresa, e
+  `docker start <empresa>` a religa.
+- **Adulteração do histórico:** a ferramenta `adulterar` (ver "Testes e
+  ferramentas") altera o histórico de um nó e mostra a rejeição pelos outros.
 
 Ao terminar, os contêineres e volumes devem ser removidos (passo 2), para
 liberar as portas para o próximo grupo.
@@ -388,8 +456,6 @@ recente com uma transação adequada).
 docker run --rm vaijunto-ferramentas adulterar -no http://IP2:9090 -modo valor
 ```
 
-A adulteração manual de um arquivo em `/dados/<empresa>/blocos/` dentro do
-contêiner também é detectada na verificação seguinte.
 
 </details>
 
